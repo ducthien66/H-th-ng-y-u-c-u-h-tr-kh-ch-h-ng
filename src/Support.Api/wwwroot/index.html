@@ -1,0 +1,281 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Hệ thống hỗ trợ yêu cầu khách hàng (.NET 10)</title>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/microsoft-signalr/8.0.7/signalr.min.js"></script>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --card: #1e293b;
+      --border: #334155;
+      --text: #e2e8f0;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --ok: #22c55e;
+      --warn: #f59e0b;
+      --err: #ef4444;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      padding: 20px;
+    }
+    h1, h2, h3 { margin-top: 0; }
+    .container { max-width: 1200px; margin: 0 auto; display: grid; gap: 16px; }
+    .grid { display: grid; grid-template-columns: 1fr 1.4fr; gap: 16px; }
+    @media (max-width: 900px) { .grid { grid-template-columns: 1fr; } }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 16px;
+    }
+    label { display: block; font-size: 13px; color: var(--muted); margin: 8px 0 4px; }
+    input, textarea, select, button {
+      width: 100%;
+      padding: 8px 10px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: #0f172a;
+      color: var(--text);
+      font-size: 14px;
+    }
+    button {
+      background: var(--accent);
+      color: #0f172a;
+      font-weight: 600;
+      border: none;
+      cursor: pointer;
+      margin-top: 12px;
+    }
+    button.secondary { background: #334155; color: var(--text); margin-top: 0; width: auto; }
+    .row { display: flex; gap: 8px; align-items: center; }
+    .badge {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 600;
+      background: #334155;
+    }
+    .status-New { background: #0284c7; }
+    .status-Assigned { background: #7c3aed; }
+    .status-InProgress { background: #d97706; }
+    .status-Resolved { background: #16a34a; }
+    .ticket-item {
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px;
+      margin-bottom: 10px;
+      background: #0f172a;
+    }
+    .log-item {
+      font-size: 13px;
+      padding: 6px 8px;
+      border-left: 3px solid var(--accent);
+      background: #0f172a;
+      margin-bottom: 6px;
+    }
+    .muted { color: var(--muted); font-size: 12px; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div class="card row" style="justify-content: space-between; flex-wrap: wrap;">
+      <div>
+        <h1 style="margin-bottom:4px;">Hệ thống hỗ trợ yêu cầu khách hàng</h1>
+        <div class="muted">Client &rarr; Support API &rarr; RabbitMQ &rarr; Assignment Worker &rarr; DB &rarr; Notification Service (SignalR)</div>
+      </div>
+      <div class="row">
+        <input id="hubUrl" style="width: 300px;" placeholder="SignalR Hub URL" />
+        <button class="secondary" onclick="connectSignalR()">Kết nối SignalR</button>
+        <span id="signalrStatus" class="badge">Chưa kết nối</span>
+      </div>
+    </div>
+
+    <div class="grid">
+      <div>
+        <div class="card">
+          <h3>Tạo yêu cầu hỗ trợ mới (POST /tickets)</h3>
+          <form id="createForm" onsubmit="createTicket(event)">
+            <label>User ID</label>
+            <input id="userId" value="user-001" required />
+            <label>Tên người gửi</label>
+            <input id="senderName" value="Nguyễn Văn A" />
+            <label>Tiêu đề</label>
+            <input id="title" value="Không thanh toán được hóa đơn" required />
+            <label>Nội dung yêu cầu</label>
+            <textarea id="content" rows="3" required>Khi bấm thanh toán qua thẻ, hệ thống báo lỗi payment gateway timeout.</textarea>
+            <div class="row">
+              <div style="flex:1;">
+                <label>Mức ưu tiên</label>
+                <select id="priority">
+                  <option value="Low">Low</option>
+                  <option value="Medium">Medium</option>
+                  <option value="High" selected>High</option>
+                  <option value="Urgent">Urgent</option>
+                </select>
+              </div>
+              <div style="flex:1;">
+                <label>Phân loại (tùy chọn)</label>
+                <input id="category" placeholder="VD: Billing, Technical..." />
+              </div>
+            </div>
+            <button type="submit">Gửi yêu cầu</button>
+          </form>
+        </div>
+
+        <div class="card" style="margin-top:16px;">
+          <h3>Thông báo Realtime (SignalR)</h3>
+          <div id="notifications" style="max-height: 280px; overflow-y: auto;"></div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="row" style="justify-content: space-between; margin-bottom: 12px;">
+          <h3 style="margin:0;">Danh sách yêu cầu (GET /tickets)</h3>
+          <div class="row">
+            <input id="filterUserId" placeholder="Lọc theo UserId..." style="width:150px;" />
+            <button class="secondary" onclick="loadTickets()">Tải lại</button>
+          </div>
+        </div>
+        <div id="ticketList"></div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const defaultHubPort = window.location.port === "8080" ? "8081" : "5200";
+    document.getElementById("hubUrl").value = `${window.location.protocol}//${window.location.hostname}:${defaultHubPort}/hubs/notifications`;
+    let hubConnection = null;
+
+    async function connectSignalR() {
+      const url = document.getElementById("hubUrl").value.trim();
+      const statusEl = document.getElementById("signalrStatus");
+
+      if (hubConnection) {
+        await hubConnection.stop();
+      }
+
+      hubConnection = new signalR.HubConnectionBuilder()
+        .withUrl(url)
+        .withAutomaticReconnect()
+        .build();
+
+      hubConnection.on("TicketUpdated", (msg) => {
+        const container = document.getElementById("notifications");
+        const div = document.createElement("div");
+        div.className = "log-item";
+        div.innerHTML = `<strong>[${msg.eventType}]</strong> ${msg.summary}<div class="muted">${new Date(msg.occurredAt).toLocaleString()}</div>`;
+        container.prepend(div);
+        loadTickets();
+      });
+
+      try {
+        await hubConnection.start();
+        await hubConnection.invoke("SubscribeToAll");
+        statusEl.textContent = "Đã kết nối";
+        statusEl.style.background = "#16a34a";
+      } catch (err) {
+        statusEl.textContent = "Lỗi kết nối";
+        statusEl.style.background = "#ef4444";
+        console.error(err);
+      }
+    }
+
+    async function createTicket(e) {
+      e.preventDefault();
+      const payload = {
+        userId: document.getElementById("userId").value,
+        senderName: document.getElementById("senderName").value,
+        title: document.getElementById("title").value,
+        content: document.getElementById("content").value,
+        priority: document.getElementById("priority").value,
+        category: document.getElementById("category").value || null
+      };
+
+      const res = await fetch("/tickets", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload)
+      });
+
+      if (!res.ok) {
+        alert("Lỗi tạo ticket: " + await res.text());
+        return;
+      }
+
+      await loadTickets();
+    }
+
+    async function updateStatus(id, status) {
+      const res = await fetch(`/tickets/${id}/status`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ status, changedBy: "WebUI", note: `Cập nhật sang ${status}` })
+      });
+      if (!res.ok) {
+        alert("Không thể cập nhật: " + await res.text());
+        return;
+      }
+      await loadTickets();
+    }
+
+    async function viewDetail(id) {
+      const res = await fetch(`/tickets/${id}`);
+      const data = await res.json();
+      const historyLines = (data.histories || [])
+        .map(h => `- ${new Date(h.changedAt).toLocaleTimeString()}: ${h.oldStatus ?? "(none)"} -> ${h.newStatus} | Group: ${h.newAssignedGroup ?? "-"} | By: ${h.changedBy} (${h.note ?? ""})`)
+        .join("\n");
+      alert(`Ticket ${data.id}\nTrạng thái: ${data.status}\nNhóm: ${data.assignedGroup ?? "Chưa gán"}\nNgười xử lý: ${data.assignee ?? "Chưa gán"}\n\nLịch sử:\n${historyLines}`);
+    }
+
+    async function loadTickets() {
+      const userId = document.getElementById("filterUserId").value.trim();
+      const endpoint = userId ? `/users/${encodeURIComponent(userId)}/tickets` : "/tickets";
+      const res = await fetch(endpoint);
+      const tickets = await res.json();
+
+      const listEl = document.getElementById("ticketList");
+      if (!tickets.length) {
+        listEl.innerHTML = `<div class="muted">Chưa có yêu cầu nào.</div>`;
+        return;
+      }
+
+      listEl.innerHTML = tickets.map(t => `
+        <div class="ticket-item">
+          <div class="row" style="justify-content: space-between;">
+            <strong>${escapeHtml(t.title)}</strong>
+            <span class="badge status-${t.status}">${t.status}</span>
+          </div>
+          <div class="muted" style="margin:4px 0;">
+            Người gửi: ${escapeHtml(t.senderName)} (${escapeHtml(t.userId)}) &bull; Ưu tiên: ${t.priority} &bull; Nhóm: ${escapeHtml(t.assignedGroup ?? "Chờ phân loại")} &bull; Xử lý: ${escapeHtml(t.assignee ?? "-")}
+          </div>
+          <div style="font-size:13px; margin-bottom:8px;">${escapeHtml(t.content)}</div>
+          <div class="row">
+            <button class="secondary" onclick="viewDetail('${t.id}')">Chi tiết & Lịch sử</button>
+            <button class="secondary" onclick="updateStatus('${t.id}', 'InProgress')">InProgress</button>
+            <button class="secondary" onclick="updateStatus('${t.id}', 'Resolved')">Resolved</button>
+          </div>
+        </div>
+      `).join("");
+    }
+
+    function escapeHtml(text) {
+      return String(text ?? "")
+        .replaceAll("&", "&amp;")
+        .replaceAll("<", "&lt;")
+        .replaceAll(">", "&gt;")
+        .replaceAll('"', "&quot;");
+    }
+
+    loadTickets();
+    connectSignalR();
+  </script>
+</body>
+</html>
